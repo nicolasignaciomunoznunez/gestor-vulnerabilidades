@@ -20,13 +20,15 @@
     "build": "npm run build -w web",
     "lint": "eslint .",
     "test": "vitest run",
-    "user:admin": "npm run user:admin -w api --"
+    "user:admin": "npm run user:admin -w api --",
+    "test:e2e": "vitest run --config vitest.e2e.config.js"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "eslint": "^10.17.0",
     "eslint-plugin-react-hooks": "^7.1.1",
     "globals": "^17.15.1",
+    "playwright-core": "^1.66.1",
     "supertest": "^7.3.2",
     "vitest": "^5.1.2"
   }

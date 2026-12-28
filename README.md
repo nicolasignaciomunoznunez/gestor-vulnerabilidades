@@ -68,7 +68,8 @@ Para empezar sin datos ficticios, crea la primera cuenta con `npm run user:admin
 ## Pruebas
 
 ```bash
-npm test
+npm test             # calculadora y API
+npm run build && npm run test:e2e   # recorrido completo en Chrome
 npm run lint
 ```
 

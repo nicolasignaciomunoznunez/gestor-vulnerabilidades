@@ -12,6 +12,9 @@ jobs:
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    env:
+      TEST_DB_ADMIN_USER: root
+      TEST_DB_ADMIN_PASSWORD: solo-para-ci
     services:
       mysql:
         image: mysql:8.4
@@ -34,10 +37,8 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npm test
-        env:
-          TEST_DB_ADMIN_USER: root
-          TEST_DB_ADMIN_PASSWORD: solo-para-ci
       - run: npm run build
+      - run: npm run test:e2e
       - run: npm audit --audit-level=high
 
   docker:
