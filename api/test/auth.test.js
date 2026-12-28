@@ -1,5 +1,6 @@
 import request from 'supertest';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { createLoginAttempts } from '../src/lib/login-attempts.js';
 import { ORIGIN, PASSWORD, startApp } from './helpers.js';
 
 let t;
@@ -31,13 +32,61 @@ describe('inicio de sesión', () => {
     expect(wrong.body).toEqual(missing.body);
   });
 
-  it('bloquea la cuenta tras cinco fallos, aunque después llegue la clave correcta', async () => {
-    const user = await t.addUser('analyst');
-    for (let i = 0; i < 5; i += 1) await login(user.email, 'otra-clave').expect(401);
-    await login(user.email).expect(401);
+  // Con TRUST_PROXY=1 cada prueba elige la dirección de origen.
+  describe('límite de intentos por cuenta', () => {
+    let p;
+    beforeAll(async () => { p = await startApp({ TRUST_PROXY: '1' }); });
+    afterAll(() => p.stop());
+    const from = (ip, email, password = PASSWORD) =>
+      p.client().post('/api/auth/login').set('X-Forwarded-For', ip).send({ email, password });
+    const failTimes = async (n, ip, email) => {
+      for (let i = 0; i < n; i += 1) await from(ip, email, 'otra-clave').expect(401);
+    };
 
-    await t.root.execute('UPDATE users SET locked_until = NOW() - INTERVAL 1 DAY WHERE id = ?', [user.id]);
-    await login(user.email).expect(200);
+    it('tras cinco fallos rechaza la clave correcta, hasta que pasan 15 minutos', async () => {
+      const user = await p.addUser('analyst');
+      await failTimes(5, '192.0.2.1', user.email);
+      await from('192.0.2.1', user.email).expect(401);
+      await p.root.query('UPDATE login_attempts SET window_start = window_start - INTERVAL 16 MINUTE');
+      await from('192.0.2.1', user.email).expect(200);
+    });
+
+    it('de 60 intentos simultáneos solo se admiten cinco', async () => {
+      const attempts = createLoginAttempts(p.db);
+      const reserved = await Promise.all(
+        Array.from({ length: 60 }, () => attempts.reserve('simultaneo@ejemplo.cl', '192.0.2.2')));
+      expect(reserved.filter(Boolean)).toHaveLength(5);
+    });
+
+    it('una ráfaga por HTTP agota los intentos sin errores internos', async () => {
+      const user = await p.addUser('analyst');
+      const statuses = await Promise.all(
+        Array.from({ length: 60 }, () => from('192.0.2.3', user.email, 'otra-clave').then((r) => r.status)));
+      expect(new Set(statuses)).toEqual(new Set([401]));
+      await from('192.0.2.3', user.email).expect(401);
+    });
+
+    it('un tercero no deja fuera al dueño', async () => {
+      const user = await p.addUser('analyst');
+      await failTimes(6, '198.51.100.7', user.email);
+      await from('192.0.2.4', user.email).expect(200);
+    });
+
+    it('frena un ataque repartido, sin afectar una dirección ya conocida', async () => {
+      const user = await p.addUser('analyst');
+      await from('192.0.2.5', user.email).expect(200);
+      for (let i = 0; i < 10; i += 1) {
+        await Promise.all(Array.from({ length: 5 }, () => from(`203.0.113.${i}`, user.email, 'otra-clave').expect(401)));
+      }
+      await from('203.0.113.99', user.email).expect(401);
+      await from('192.0.2.5', user.email).expect(200);
+    });
+
+    it('cuenta juntas las direcciones de un mismo bloque IPv6', async () => {
+      const user = await p.addUser('analyst');
+      for (let i = 1; i <= 5; i += 1) await from(`2001:db8::${i}`, user.email, 'otra-clave').expect(401);
+      await from('2001:db8::99', user.email).expect(401);
+    });
   });
 
   it('no deja entrar a una cuenta desactivada', async () => {
@@ -108,6 +157,18 @@ describe('contraseñas', () => {
       .send({ currentPassword: PASSWORD, newPassword: 'mi-clave-definitiva' }).expect(200);
     await agent.get('/api/auth/me').expect(200);
     await other.get('/api/auth/me').expect(401);
+  });
+
+  it('un ingreso en curso no sobrevive al cambio de contraseña', async () => {
+    const agent = await t.loginAs('analyst');
+    // Se retiene la fila de la cuenta para que el ingreso quede detenido después de verificar la clave.
+    await t.root.beginTransaction();
+    await t.root.execute('SELECT id FROM users WHERE id = ? FOR UPDATE', [agent.user.id]);
+    const pending = login(agent.user.email).then((r) => r.status);
+    await new Promise((resolve) => { setTimeout(resolve, 400); });
+    await t.root.execute("UPDATE users SET password_hash = 'otra' WHERE id = ?", [agent.user.id]);
+    await t.root.commit();
+    expect(await pending).toBe(401);
   });
 
   it.each(['corta', 'aaaaaaaaaaaaaaaa'])('rechaza una débil: %s', async (newPassword) => {

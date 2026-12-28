@@ -5,6 +5,7 @@ import cookieParser from 'cookie-parser';
 import express from 'express';
 import { pinoHttp } from 'pino-http';
 import { createAudit } from './lib/audit.js';
+import { createLoginAttempts } from './lib/login-attempts.js';
 import { createSessions } from './lib/sessions.js';
 import { requireAuth } from './middleware/auth.js';
 import { errorHandler, notFoundHandler } from './middleware/errors.js';
@@ -23,7 +24,8 @@ const IMPORT_PATH = '/api/findings/import/npm-audit';
 export function createApp({ db, config, logger }) {
   const audit = createAudit(config.auditKey);
   const sessions = createSessions({ db, secure: config.cookieSecure });
-  const context = { db, config, audit, sessions };
+  const attempts = createLoginAttempts(db);
+  const context = { db, config, audit, sessions, attempts };
 
   const app = express();
   app.disable('x-powered-by');

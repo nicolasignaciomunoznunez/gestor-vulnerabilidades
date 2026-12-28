@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { toCsv } from '../src/lib/csv.js';
 import { CRITICAL, MEDIUM, startApp } from './helpers.js';
 
 let t, admin, analyst, developer, auditor;
@@ -109,10 +110,23 @@ describe('ciclo de vida', () => {
     expect((await move(admin, f.id, 'closed')).status).toBe(200);
   });
 
+  it('descartar un hallazgo necesita dos personas, y el plazo sigue corriendo', async () => {
+    const f = await t.addFinding(analyst);
+    await move(analyst, f.id, 'in_progress');
+    await move(analyst, f.id, 'fixed');
+    await move(analyst, f.id, 'in_progress');
+    expect((await move(analyst, f.id, 'dismissal_review')).status).toBe(200);
+    expect((await move(analyst, f.id, 'false_positive')).body.error.code).toBe('four_eyes');
+    await t.root.execute('UPDATE findings SET due_at = NOW() - INTERVAL 1 DAY WHERE id = ?', [f.id]);
+    expect((await get(admin, f.id)).finding.overdue).toBe(true);
+    expect((await move(admin, f.id, 'false_positive')).status).toBe(200);
+  });
+
   it('rechaza saltos y cambios sin justificación', async () => {
     const f = await t.addFinding(analyst);
     expect((await move(admin, f.id, 'closed')).status).toBe(409);
-    expect((await move(admin, f.id, 'false_positive', { note: ' ' })).status).toBe(400);
+    expect((await move(admin, f.id, 'false_positive')).status).toBe(409);
+    expect((await move(admin, f.id, 'dismissal_review', { note: ' ' })).status).toBe(400);
   });
 
   it('solo administración acepta un riesgo, y con fecha límite', async () => {
@@ -129,7 +143,8 @@ describe('ciclo de vida', () => {
 
   it('al reabrir empieza un plazo nuevo', async () => {
     const f = await t.addFinding(analyst);
-    await move(analyst, f.id, 'false_positive');
+    await move(analyst, f.id, 'dismissal_review');
+    await move(admin, f.id, 'false_positive');
     await t.root.execute('UPDATE findings SET opened_at = NOW() - INTERVAL 90 DAY, due_at = NOW() - INTERVAL 83 DAY WHERE id = ?', [f.id]);
     const { finding } = (await move(analyst, f.id, 'open')).body;
     expect(daysBetween(new Date(), finding.dueAt)).toBe(7);
@@ -137,17 +152,48 @@ describe('ciclo de vida', () => {
 });
 
 describe('edición', () => {
-  it('cambiar la severidad recalcula el plazo desde la fecha original', async () => {
+  const edit = (agent, f, changes) => agent.put(`/api/findings/${f.id}`).send(payload(f, changes));
+  const resolve = (agent, f, approve) =>
+    agent.post(`/api/findings/${f.id}/severity`).send({ approve, version: f.version });
+
+  it('subir la severidad rige de inmediato y recalcula el plazo desde la fecha original', async () => {
+    const f = await t.addFinding(analyst, { cvssVector: MEDIUM });
+    const { finding } = (await edit(analyst, f, { cvssVector: CRITICAL }).expect(200)).body;
+    expect(finding).toMatchObject({ severity: 'critical', cvssScore: 9.8, version: 2, proposal: null });
+    expect(daysBetween(f.openedAt, finding.dueAt)).toBe(7);
+  });
+
+  it('bajarla espera la aprobación de otra persona', async () => {
     const f = await t.addFinding(analyst);
-    const { finding } = (await analyst.put(`/api/findings/${f.id}`).send(payload(f, { cvssVector: MEDIUM })).expect(200)).body;
-    expect(finding).toMatchObject({ severity: 'medium', cvssScore: 6.1, version: 2 });
-    expect(daysBetween(f.openedAt, finding.dueAt)).toBe(90);
+    const proposed = (await edit(analyst, f, { cvssVector: MEDIUM, title: 'Título corregido' }).expect(200)).body.finding;
+    expect(proposed).toMatchObject({
+      title: 'Título corregido', severity: 'critical', dueAt: f.dueAt,
+      proposal: { score: 6.1, severity: 'medium', byId: analyst.user.id },
+    });
+    expect((await resolve(analyst, proposed, true).expect(403)).body.error.code).toBe('four_eyes');
+    await resolve(developer, proposed, true).expect(403);
+    await resolve(auditor, proposed, true).expect(403);
+
+    const approved = (await resolve(admin, proposed, true).expect(200)).body.finding;
+    expect(approved).toMatchObject({ severity: 'medium', cvssScore: 6.1, proposal: null });
+    expect(daysBetween(f.openedAt, approved.dueAt)).toBe(90);
+    await resolve(admin, approved, true).expect(409);
+  });
+
+  it('la propuesta se puede retirar, y no se pierde al editar otros campos', async () => {
+    const f = await t.addFinding(analyst);
+    const proposed = (await edit(analyst, f, { cvssVector: MEDIUM })).body.finding;
+    const edited = (await edit(admin, proposed, { title: 'Otro título' })).body.finding;
+    expect(edited.proposal.byId).toBe(analyst.user.id);
+    const withdrawn = (await resolve(analyst, edited, false).expect(200)).body.finding;
+    expect(withdrawn).toMatchObject({ severity: 'critical', proposal: null });
   });
 
   it('no pisa los cambios de otra persona', async () => {
     const f = await t.addFinding(analyst);
-    const edit = (agent, title) => agent.put(`/api/findings/${f.id}`).send(payload(f, { title }));
-    const results = await Promise.all([edit(analyst, 'Versión de análisis'), edit(admin, 'Versión de administración')]);
+    const results = await Promise.all([
+      edit(analyst, f, { title: 'Versión de análisis' }), edit(admin, f, { title: 'Versión de administración' }),
+    ]);
     expect(results.map((r) => r.status).sort()).toEqual([200, 409]);
   });
 });
@@ -172,7 +218,8 @@ describe('listado y exportación', () => {
     const asset = await t.addAsset(analyst);
     const done = await t.addFinding(analyst, { assetId: asset.id });
     const pending = await t.addFinding(analyst, { assetId: asset.id, cvssVector: MEDIUM });
-    await move(analyst, done.id, 'false_positive');
+    await move(analyst, done.id, 'dismissal_review');
+    await move(admin, done.id, 'false_positive');
     const { items } = (await analyst.get(`/api/findings?assetId=${asset.id}`).expect(200)).body;
     expect(items.map((i) => i.id)).toEqual([pending.id, done.id]);
   });
@@ -184,6 +231,19 @@ describe('listado y exportación', () => {
     await t.addFinding(analyst, { title: '=HYPERLINK("http://x")' });
     const { text } = await analyst.get('/api/findings/export.csv').expect(200);
     expect(text).toContain(`"'=HYPERLINK(""http://x"")"`);
+  });
+});
+
+describe('fórmulas en el CSV', () => {
+  it.each([
+    ['=1+1', "'=1+1"],
+    ['Hallazgo;=1+41;x', "Hallazgo;'=1+41;x"],
+    ['a, @SUM(1)', "a, '@SUM(1)"],
+    ['a;"=1+1"', `a;""'=1+1""`],
+    ['a\t-1', "a\t'-1"],
+    ['Falla en a=b; ver CWE-79', 'Falla en a=b; ver CWE-79'],
+  ])('%j', (value, expected) => {
+    expect(toCsv([['v', 'V']], [{ v: value }]).split('\r\n')[1]).toBe(`"${expected}"`);
   });
 });
 

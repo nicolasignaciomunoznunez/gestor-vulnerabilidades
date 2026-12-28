@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { z } from 'zod';
 import { conflict, notFound } from '../lib/errors.js';
 import { requireRole } from '../middleware/auth.js';
+import { ACTIVE } from './findings.js';
 import { idParams, validate } from '../middleware/validate.js';
 
 const body = z.strictObject({
@@ -15,7 +16,7 @@ const body = z.strictObject({
 const SELECT = `SELECT a.id, a.name, a.type, a.environment, a.criticality, a.description,
     a.created_at AS createdAt,
     (SELECT COUNT(*) FROM findings f
-      WHERE f.asset_id = a.id AND f.status IN ('open', 'in_progress', 'fixed')) AS openFindings
+      WHERE f.asset_id = a.id AND ${ACTIVE}) AS openFindings
   FROM assets a`;
 
 export function assetsRouter({ db, audit }) {

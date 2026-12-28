@@ -19,7 +19,7 @@ export function DashboardPage() {
             <dl className="tiles">
               <Tile label="Con plazo vencido" to="/hallazgos?overdue=true" value={m.totals.overdue} alert={m.totals.overdue > 0} />
               <Tile label="Pendientes de corregir" to="/hallazgos?status=active" value={m.totals.pending} />
-              <Tile label="Por verificar" to="/hallazgos?status=fixed" value={m.totals.toVerify} />
+              <Tile label="Por revisar" to="/hallazgos?status=review" value={m.totals.toVerify} />
               <Tile label="Días promedio de cierre" value={m.averageDaysToClose === null ? 'Sin datos' : Math.round(m.averageDaysToClose)} />
               <Tile label="Cerrados dentro del plazo" value={m.onTimeRate === null ? 'Sin datos' : `${Math.round(m.onTimeRate * 100)} %`} />
             </dl>

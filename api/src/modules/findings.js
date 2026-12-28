@@ -2,9 +2,9 @@ import { calculate, CvssError } from '@gv/cvss';
 import { Router, json } from 'express';
 import { z } from 'zod';
 import { toCsv } from '../lib/csv.js';
-import { badRequest, conflict, notFound } from '../lib/errors.js';
+import { badRequest, conflict, forbidden, notFound } from '../lib/errors.js';
 import { npmAuditSchema, parseNpmAudit } from '../lib/npm-audit.js';
-import { assertTransition, availableTransitions, STATUSES } from '../lib/workflow.js';
+import { assertTransition, availableTransitions, EDITABLE, IN_REVIEW, STATUSES } from '../lib/workflow.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParams, limitParams, pagination, validate } from '../middleware/validate.js';
 import { dueDate, readSla } from './sla.js';
@@ -42,11 +42,12 @@ const transitionBody = z.strictObject({
   acceptedUntil: z.iso.date().transform((v) => new Date(`${v}T23:59:59Z`)).optional(),
   version,
 });
+const severityBody = z.strictObject({ approve: z.boolean(), version });
 const commentBody = z.strictObject({ body: note.min(1) });
 const importBody = z.strictObject({ assetId: id, report: npmAuditSchema });
 
 const filters = {
-  status: z.enum([...STATUSES, 'active']).optional(),
+  status: z.enum([...STATUSES, 'active', 'review']).optional(),
   severity: z.enum(['none', 'low', 'medium', 'high', 'critical']).optional(),
   assetId: z.coerce.number().int().positive().optional(),
   mine: z.literal('true').optional(),
@@ -55,7 +56,7 @@ const filters = {
 };
 const SORTS = {
   // Lo que ya no tiene un plazo corriendo va al final.
-  due: "f.status NOT IN ('open', 'in_progress'), f.due_at IS NULL, f.due_at, f.id",
+  due: "f.status NOT IN ('open', 'in_progress', 'dismissal_review'), f.due_at IS NULL, f.due_at, f.id",
   score: 'f.cvss_score DESC, f.id',
   recent: 'f.id DESC',
 };
@@ -66,9 +67,12 @@ const listQuery = z.strictObject({
 });
 const exportQuery = z.strictObject(filters);
 
+/** Todo lo que falta por cerrar, incluido lo que espera revisión. */
+export const ACTIVE = "f.status IN ('open', 'in_progress', 'fixed', 'dismissal_review')";
+
 /** Vencido: pasó el plazo sin corregir, o caducó la aceptación del riesgo. */
 export const OVERDUE = `COALESCE(
-  (f.status IN ('open', 'in_progress') AND f.due_at < UTC_TIMESTAMP(3))
+  (f.status IN ('open', 'in_progress', 'dismissal_review') AND f.due_at < UTC_TIMESTAMP(3))
   OR (f.status = 'risk_accepted' AND f.risk_accepted_until < UTC_TIMESTAMP(3)), 0)`;
 
 /**
@@ -85,16 +89,28 @@ const SELECT = `SELECT f.id, f.title, f.description, f.remediation, f.cve, f.cwe
     f.cvss_vector AS cvssVector, f.cvss_score AS cvssScore, f.severity, f.status,
     f.asset_id AS assetId, a.name AS assetName, a.environment AS assetEnvironment,
     f.assignee_id AS assigneeId, u.name AS assigneeName, c.name AS createdByName,
-    f.fixed_by AS fixedBy, f.created_at AS createdAt, f.opened_at AS openedAt, f.due_at AS dueAt,
+    f.submitted_by AS submittedBy, f.proposed_vector AS proposedVector, f.proposed_by AS proposedBy,
+    p.name AS proposedByName, f.created_at AS createdAt, f.opened_at AS openedAt, f.due_at AS dueAt,
     f.risk_accepted_until AS riskAcceptedUntil, f.closed_at AS closedAt, f.version,
     ${OVERDUE} AS overdue
   FROM findings f
   JOIN assets a ON a.id = f.asset_id
   JOIN users c ON c.id = f.created_by
-  LEFT JOIN users u ON u.id = f.assignee_id`;
+  LEFT JOIN users u ON u.id = f.assignee_id
+  LEFT JOIN users p ON p.id = f.proposed_by`;
 
 const code = (findingId) => `VUL-${String(findingId).padStart(4, '0')}`;
-const toFinding = (row) => ({ ...row, code: code(row.id), overdue: Boolean(row.overdue) });
+const toFinding = ({ proposedVector, proposedBy, proposedByName, ...row }) => ({
+  ...row,
+  code: code(row.id),
+  overdue: Boolean(row.overdue),
+  proposal: proposedVector && {
+    ...pick(calculate(proposedVector), ['vector', 'score', 'severity']),
+    byId: proposedBy,
+    byName: proposedByName,
+  },
+});
+const pick = (object, keys) => Object.fromEntries(keys.map((k) => [k, object[k]]));
 
 export function findingsRouter({ db, audit }) {
   const router = Router();
@@ -118,6 +134,14 @@ export function findingsRouter({ db, audit }) {
       throw conflict('Otra persona modificó este hallazgo. Recarga para ver los cambios.', 'stale_version');
     }
     return finding;
+  }
+
+  async function addEvent(tx, findingId, authorId, kind, body, from = null, to = null) {
+    await tx.run(
+      `INSERT INTO finding_events (finding_id, author_id, kind, body, from_status, to_status)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [findingId, authorId, kind, body, from, to],
+    );
   }
 
   async function assertReferences(tx, { assetId, assigneeId }, previousAssignee = null) {
@@ -222,26 +246,36 @@ export function findingsRouter({ db, audit }) {
     const input = req.valid.body;
     const finding = await db.transaction(async (tx) => {
       const before = await loadForUpdate(tx, req.valid.params.id, req.user, input.version);
-      if (!['open', 'in_progress'].includes(before.status)) {
+      if (!EDITABLE.includes(before.status)) {
         throw conflict('Solo se editan hallazgos abiertos o en curso', 'not_editable');
       }
       await assertReferences(tx, input, before.assigneeId);
 
-      const cvss = input.cvssVector;
-      // El plazo solo se recalcula si cambia la severidad, y desde la fecha original.
-      const dueAt = cvss.severity === before.severity
-        ? before.dueAt
-        : dueDate(await readSla(tx), cvss.severity, before.openedAt);
+      // Bajar el puntaje alarga el plazo o lo elimina: queda propuesto hasta que otra persona lo
+      // apruebe. Subirlo rige de inmediato, y descarta una baja pendiente.
+      const lowers = input.cvssVector.score < before.cvssScore;
+      const cvss = lowers ? calculate(before.cvssVector) : input.cvssVector;
+      const keepsProposal = !lowers && cvss.vector === before.cvssVector;
+      const [proposedVector, proposedBy] =
+        lowers ? [input.cvssVector.vector, req.user.id]
+        : keepsProposal ? [before.proposal?.vector ?? null, before.proposal?.byId ?? null]
+        : [null, null];
+      const dueAt = await dueAfter(tx, before, cvss.severity);
       await tx.run(
         `UPDATE findings SET title = ?, description = ?, remediation = ?, asset_id = ?, assignee_id = ?,
                 cve = ?, cwe = ?, cvss_vector = ?, cvss_score = ?, severity = ?, due_at = ?,
-                version = version + 1
+                proposed_vector = ?, proposed_by = ?, version = version + 1
           WHERE id = ?`,
         [
           input.title, input.description, input.remediation, input.assetId, input.assigneeId,
-          input.cve, input.cwe, cvss.vector, cvss.score, cvss.severity, dueAt, before.id,
+          input.cve, input.cwe, cvss.vector, cvss.score, cvss.severity, dueAt,
+          proposedVector, proposedBy, before.id,
         ],
       );
+      if (lowers) {
+        await addEvent(tx, before.id, req.user.id, 'severity',
+          `Propuso bajar el puntaje de ${before.cvssScore} a ${input.cvssVector.score}`);
+      }
       const after = await load(tx, before.id, req.user);
       await audit.record(tx, {
         actorId: req.user.id, action: 'finding.updated', entity: 'finding', entityId: before.id,
@@ -251,6 +285,43 @@ export function findingsRouter({ db, audit }) {
     });
     res.json({ finding });
   });
+
+  router.post(
+    '/:id/severity',
+    canWrite,
+    validate({ params: idParams, body: severityBody }),
+    async (req, res) => {
+      const { approve, version: expected } = req.valid.body;
+      const finding = await db.transaction(async (tx) => {
+        const before = await loadForUpdate(tx, req.valid.params.id, req.user, expected);
+        const { proposal } = before;
+        if (!proposal || !EDITABLE.includes(before.status)) {
+          throw conflict('No hay un cambio de severidad por aprobar', 'no_proposal');
+        }
+        // Rechazar sí está permitido a quien propuso: es retirar su propuesta.
+        if (approve && proposal.byId === req.user.id) {
+          throw forbidden('Quien propuso bajar la severidad no puede aprobarla', 'four_eyes');
+        }
+        const next = approve ? calculate(proposal.vector) : calculate(before.cvssVector);
+        await tx.run(
+          `UPDATE findings SET cvss_vector = ?, cvss_score = ?, severity = ?, due_at = ?,
+                  proposed_vector = NULL, proposed_by = NULL, version = version + 1
+            WHERE id = ?`,
+          [next.vector, next.score, next.severity, await dueAfter(tx, before, next.severity), before.id],
+        );
+        await addEvent(tx, before.id, req.user.id, 'severity',
+          approve ? `Aprobó bajar el puntaje de ${before.cvssScore} a ${next.score}`
+          : `Descartó bajar el puntaje a ${proposal.score}`);
+        await audit.record(tx, {
+          actorId: req.user.id, action: approve ? 'finding.severity_approved' : 'finding.severity_rejected',
+          entity: 'finding', entityId: before.id,
+          details: { from: before.cvssVector, to: proposal.vector, proposedBy: proposal.byId }, ip: req.ip,
+        });
+        return load(tx, before.id, req.user);
+      });
+      res.json({ finding });
+    },
+  );
 
   router.post(
     '/:id/transitions',
@@ -265,24 +336,25 @@ export function findingsRouter({ db, audit }) {
         const now = new Date();
         const reopened = to === 'open';
         await tx.run(
-          `UPDATE findings SET status = ?, fixed_by = ?, closed_at = ?, risk_accepted_until = ?,
-                  opened_at = ?, due_at = ?, version = version + 1
+          `UPDATE findings SET status = ?, submitted_by = ?, closed_at = ?, risk_accepted_until = ?,
+                  opened_at = ?, due_at = ?,
+                  proposed_vector = IF(?, proposed_vector, NULL), proposed_by = IF(?, proposed_by, NULL),
+                  version = version + 1
             WHERE id = ?`,
           [
             to,
-            to === 'fixed' ? req.user.id : to === 'closed' ? before.fixedBy : null,
+            IN_REVIEW.includes(to) ? req.user.id
+              : ['closed', 'false_positive'].includes(to) ? before.submittedBy : null,
             to === 'closed' ? now : null,
             to === 'risk_accepted' ? acceptedUntil : null,
             reopened ? now : before.openedAt,
             reopened ? dueDate(await readSla(tx), before.severity, now) : before.dueAt,
+            // Una baja de severidad pendiente solo tiene sentido mientras se pueda editar.
+            EDITABLE.includes(to), EDITABLE.includes(to),
             before.id,
           ],
         );
-        await tx.run(
-          `INSERT INTO finding_events (finding_id, author_id, kind, body, from_status, to_status)
-           VALUES (?, ?, 'status', ?, ?, ?)`,
-          [before.id, req.user.id, text, before.status, to],
-        );
+        await addEvent(tx, before.id, req.user.id, 'status', text, before.status, to);
         await audit.record(tx, {
           actorId: req.user.id, action: 'finding.status_changed', entity: 'finding', entityId: before.id,
           details: { from: before.status, to }, ip: req.ip,
@@ -300,10 +372,7 @@ export function findingsRouter({ db, audit }) {
     async (req, res) => {
       await db.transaction(async (tx) => {
         const finding = await load(tx, req.valid.params.id, req.user);
-        await tx.run(
-          "INSERT INTO finding_events (finding_id, author_id, kind, body) VALUES (?, ?, 'comment', ?)",
-          [finding.id, req.user.id, req.valid.body.body],
-        );
+        await addEvent(tx, finding.id, req.user.id, 'comment', req.valid.body.body);
         await audit.record(tx, {
           actorId: req.user.id, action: 'finding.commented', entity: 'finding', entityId: finding.id, ip: req.ip,
         });
@@ -314,6 +383,10 @@ export function findingsRouter({ db, audit }) {
 
   return router;
 }
+
+/** El plazo solo se recalcula si cambia la severidad, y desde la fecha original. */
+const dueAfter = async (tx, finding, severity) =>
+  severity === finding.severity ? finding.dueAt : dueDate(await readSla(tx), severity, finding.openedAt);
 
 async function insert(tx, input, sla, userId) {
   const now = new Date();
@@ -339,7 +412,8 @@ function buildFilter(query, user) {
     conditions.push(sql);
     params.push(...values);
   };
-  if (query.status === 'active') add("f.status IN ('open', 'in_progress', 'fixed')");
+  if (query.status === 'active') add(ACTIVE);
+  else if (query.status === 'review') add("f.status IN ('fixed', 'dismissal_review')");
   else if (query.status) add('f.status = ?', query.status);
   if (query.severity) add('f.severity = ?', query.severity);
   if (query.assetId) add('f.asset_id = ?', query.assetId);
@@ -359,6 +433,7 @@ const AUDITED = ['title', 'assetId', 'assigneeId', 'cve', 'cwe', 'cvssVector', '
 /** Qué cambió. De los textos largos se anota solo que cambiaron, para no copiarlos a la auditoría. */
 function diff(before, after) {
   const changes = {};
+  if (after.proposal && after.proposal.vector !== before.proposal?.vector) changes.proposedVector = after.proposal.vector;
   for (const key of AUDITED) {
     if (before[key] === after[key]) continue;
     changes[key] = ['description', 'remediation'].includes(key) ? true : { from: before[key], to: after[key] };

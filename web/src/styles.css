@@ -140,7 +140,7 @@ dialog h2 { font-size: 1.2rem; margin-bottom: 16px; }
 .status { display: inline-flex; align-items: center; gap: 7px; white-space: nowrap; }
 .status::before { content: ''; width: 9px; height: 9px; border-radius: 50%; border: 2px solid var(--ink-2); }
 .status-in_progress::before { background: linear-gradient(90deg, var(--ink-2) 50%, transparent 50%); }
-.status-fixed::before { border-color: var(--accent); background: var(--accent); }
+.status-fixed::before, .status-dismissal_review::before { border-color: var(--accent); background: var(--accent); }
 .status-closed::before { border-color: var(--good); background: var(--good); }
 .status-risk_accepted::before, .status-false_positive::before { height: 0; border-width: 1px; border-radius: 0; }
 
@@ -223,11 +223,14 @@ details th, details td { padding: 5px 8px; }
 .timeline .prose { margin: 4px 0; }
 .comment { margin-top: 12px; gap: 10px; }
 
+.proposal { display: grid; gap: 10px; background: var(--info-bg); border-radius: var(--radius); padding: 12px; width: 100%; }
+
 /* CVSS */
 .cvss { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); padding: 14px 18px 18px; margin: 0; min-width: 0; }
 .cvss legend { padding: 0 6px; margin-inline-start: -6px; }
 .cvss-result { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; margin-bottom: 16px; }
 .cvss-result .severity { font-size: 1.15rem; }
+.cvss-warning { margin-bottom: 14px; }
 .cvss-groups { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(320px, 100%), 1fr)); gap: 14px 28px; }
 .choice > span { font-size: 0.9rem; color: var(--ink-2); }
 .choice > div { display: flex; margin-top: 4px; }

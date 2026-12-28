@@ -91,14 +91,14 @@ async function load(tx) {
     const solved = status === 'fixed' || status === 'closed';
     const { insertId } = await tx.run(
       `INSERT INTO findings (asset_id, title, description, remediation, cwe, cvss_vector, cvss_score, severity,
-              status, assignee_id, created_by, fixed_by, created_at, opened_at, due_at, risk_accepted_until, closed_at)
+              status, assignee_id, created_by, submitted_by, created_at, opened_at, due_at, risk_accepted_until, closed_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         assets[asset], title,
         `Detectado durante una revisión de ${ASSETS[asset][0]}. Los datos de este hallazgo son ficticios.`,
         'Corregir la causa y agregar una prueba automática que evite que el problema vuelva.',
         cwe, cvss.vector, cvss.score, cvss.severity, status, assigneeId, analystId,
-        solved ? assigneeId : null, opened, opened, dueDate(sla, cvss.severity, opened),
+        solved ? assigneeId : status === 'false_positive' ? analystId : null, opened, opened, dueDate(sla, cvss.severity, opened),
         status === 'risk_accepted' ? at(-60) : null,
         status === 'closed' ? at(age - took) : null,
       ],
@@ -112,7 +112,8 @@ async function load(tx) {
     if (status === 'risk_accepted') {
       await event(adminId, 'El balanceador se reemplaza el próximo trimestre.', 'open', status, at(age - 1));
     } else if (status === 'false_positive') {
-      await event(analystId, 'El sitio ya se protege con frame-ancestors en CSP.', 'open', status, at(age - 1));
+      await event(analystId, 'El sitio ya se protege con frame-ancestors en CSP.', 'open', 'dismissal_review', at(age - 1));
+      await event(adminId, 'Confirmado con las cabeceras de producción.', 'dismissal_review', status, at(age - 2));
     } else if (status !== 'open') {
       const end = took ?? age;
       await event(assigneeId, '', 'open', 'in_progress', at(age - end * 0.3));
