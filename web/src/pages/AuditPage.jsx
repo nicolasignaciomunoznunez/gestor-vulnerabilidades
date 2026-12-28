@@ -21,7 +21,8 @@ export function AuditPage() {
       <ErrorNotice error={check.error} />
       {check.data && (check.data.valid
         ? <Notice tone="success">Registro íntegro: los {check.data.checked} movimientos calzan con su firma.</Notice>
-        : <Notice tone="error">{check.data.brokenAt ? `El registro fue alterado a partir del movimiento ${check.data.brokenAt}.` : 'La cabecera del registro fue alterada.'}</Notice>)}
+        : <Notice tone="error">{check.data.reason === 'extra' ? `Hay movimientos agregados sin firma, desde el ${check.data.brokenAt}.`
+          : check.data.brokenAt ? `El registro fue alterado a partir del movimiento ${check.data.brokenAt}.` : 'La cabecera del registro fue alterada.'}</Notice>)}
       <div className="filters">
         <select aria-label="Acción" value={action} onChange={(e) => go({ action: e.target.value })}>
           <option value="">Todas las acciones</option><Options labels={ACTION} />

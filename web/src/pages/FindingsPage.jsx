@@ -53,6 +53,7 @@ export function FindingsPage() {
         <select aria-label="Estado" value={filters.status} onChange={(e) => update({ status: e.target.value })}>
           <option value="">Todos los estados</option>
           <option value="active">Sin cerrar</option>
+          <option value="review">Por revisar</option>
           <Options labels={STATUS} />
         </select>
         <select aria-label="Severidad" value={filters.severity} onChange={(e) => update({ severity: e.target.value })}>

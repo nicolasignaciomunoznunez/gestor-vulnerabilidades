@@ -9,6 +9,7 @@ const DIRECTORY = join(import.meta.dirname, '../migrations');
 const GRANTS = {
   users: 'SELECT, INSERT, UPDATE',
   sessions: 'SELECT, INSERT, UPDATE, DELETE',
+  login_attempts: 'SELECT, INSERT, UPDATE, DELETE',
   assets: 'SELECT, INSERT, UPDATE',
   sla_policies: 'SELECT, UPDATE',
   findings: 'SELECT, INSERT, UPDATE',

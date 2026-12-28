@@ -12,7 +12,7 @@ const GROUPS = [
   ['A', 'Disponibilidad', { N: 'Nada', L: 'Parcial', H: 'Total' }],
 ];
 
-export function CvssPicker({ vector, onChange }) {
+export function CvssPicker({ vector, current, onChange }) {
   const { score, severity, metrics } = calculate(vector);
   return (
     <fieldset className="cvss">
@@ -21,6 +21,9 @@ export function CvssPicker({ vector, onChange }) {
         <Severity severity={severity} score={score} />
         <code>{vector}</code>
       </div>
+      {current !== undefined && score < current && (
+        <p className="cvss-warning">Bajar el puntaje ({current.toFixed(1)}) necesita la aprobación de otra persona. El resto de los cambios se guarda de inmediato.</p>
+      )}
       <div className="cvss-groups">
         {GROUPS.map(([name, label, options]) => (
           <div key={name} role="radiogroup" aria-label={label} className="choice">

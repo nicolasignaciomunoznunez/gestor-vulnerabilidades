@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { conflict, notFound } from '../lib/errors.js';
+import { ACCOUNT_LIMITED } from '../lib/login-attempts.js';
 import { hashPassword, temporaryPassword } from '../lib/passwords.js';
 import { requireRole } from '../middleware/auth.js';
 import { idParams, validate } from '../middleware/validate.js';
@@ -17,15 +18,15 @@ const updateBody = z
   .refine((v) => Object.keys(v).length > 0, 'Indica al menos un cambio');
 
 const COLUMNS = `id, email, name, role, active, must_change_password AS mustChangePassword,
-  COALESCE(locked_until > UTC_TIMESTAMP(3), 0) AS locked, created_at AS createdAt`;
+  ${ACCOUNT_LIMITED} AS limited, created_at AS createdAt`;
 const toUser = (row) => ({
   ...row,
   active: Boolean(row.active),
-  locked: Boolean(row.locked),
+  limited: Boolean(row.limited),
   mustChangePassword: Boolean(row.mustChangePassword),
 });
 
-export function usersRouter({ db, audit, sessions }) {
+export function usersRouter({ db, audit, sessions, attempts }) {
   const router = Router();
 
   // Lista mínima para asignar hallazgos: no expone correos ni el estado de las cuentas.
@@ -96,12 +97,10 @@ export function usersRouter({ db, audit, sessions }) {
     const password = temporaryPassword();
     const passwordHash = await hashPassword(password);
     await db.transaction(async (tx) => {
-      const { affectedRows } = await tx.run(
-        `UPDATE users SET password_hash = ?, must_change_password = TRUE, failed_logins = 0, locked_until = NULL
-          WHERE id = ?`,
-        [passwordHash, id],
-      );
-      if (affectedRows === 0) throw notFound('El usuario no existe');
+      const user = await tx.one('SELECT email FROM users WHERE id = ? FOR UPDATE', [id]);
+      if (!user) throw notFound('El usuario no existe');
+      await tx.run('UPDATE users SET password_hash = ?, must_change_password = TRUE WHERE id = ?', [passwordHash, id]);
+      await attempts.clear(tx, user.email);
       await sessions.destroyAll(tx, id);
       await audit.record(tx, {
         actorId: req.user.id, action: 'user.password_reset', entity: 'user', entityId: id, ip: req.ip,

@@ -4,7 +4,7 @@ import { Link, useParams } from 'react-router';
 import { Dialog, ErrorNotice, Field, PageHeader, QueryView, Severity, Status } from '../components/ui.jsx';
 import { api } from '../lib/api.js';
 import { ENVIRONMENT, formatDate, formatDateTime, formatDue, STATUS, transitionLabel } from '../lib/labels.js';
-import { useCan } from '../lib/session.jsx';
+import { useCan, useSession } from '../lib/session.jsx';
 
 export function FindingPage() {
   const { id } = useParams();
@@ -38,7 +38,7 @@ function Detail({ finding: f, events, transitions }) {
               <li><p><b>{f.createdByName}</b> registró el hallazgo</p><time dateTime={f.createdAt}>{formatDateTime(f.createdAt)}</time></li>
               {events.map((e) => (
                 <li key={e.id}>
-                  <p><b>{e.authorName}</b> {e.kind === 'comment' ? 'comentó' : <>cambió el estado de {STATUS[e.fromStatus]} a <Status status={e.toStatus} /></>}</p>
+                  <p><b>{e.authorName}</b> {e.kind === 'comment' ? 'comentó' : e.kind === 'severity' ? 'revisó la severidad' : <>cambió el estado de {STATUS[e.fromStatus]} a <Status status={e.toStatus} /></>}</p>
                   {e.body && <p className="prose">{e.body}</p>}
                   <time dateTime={e.createdAt}>{formatDateTime(e.createdAt)}</time>
                 </li>
@@ -49,6 +49,7 @@ function Detail({ finding: f, events, transitions }) {
         </div>
         <aside className="facts">
           <Severity severity={f.severity} score={f.cvssScore} />
+          {f.proposal && <Proposal finding={f} />}
           {transitions.length > 0 && (
             <div className="transitions">
               {transitions.map((t, i) => (
@@ -70,6 +71,32 @@ function Detail({ finding: f, events, transitions }) {
       </div>
       {target && <TransitionDialog finding={f} transition={target} onClose={() => setTarget(null)} />}
     </>
+  );
+}
+
+function Proposal({ finding }) {
+  const { user } = useSession();
+  const can = useCan();
+  const refresh = useRefresh(finding.id);
+  const { proposal } = finding;
+  const own = proposal.byId === user.id;
+  const resolve = useMutation({
+    mutationFn: (approve) => api(`/findings/${finding.id}/severity`, { method: 'POST', body: { approve, version: finding.version } }),
+    onSuccess: refresh,
+    onError: (error) => { if (error.status === 409) refresh(); },
+  });
+  return (
+    <div className="proposal">
+      <p><b>{proposal.byName}</b> propone bajar a</p>
+      <div><Severity severity={proposal.severity} score={proposal.score} /></div>
+      <ErrorNotice error={resolve.error} />
+      {can.write && (
+        <div className="actions">
+          {!own && <button type="button" disabled={resolve.isPending} onClick={() => resolve.mutate(true)}>Aprobar</button>}
+          <button type="button" disabled={resolve.isPending} onClick={() => resolve.mutate(false)}>{own ? 'Retirar' : 'Rechazar'}</button>
+        </div>
+      )}
+    </div>
   );
 }
 

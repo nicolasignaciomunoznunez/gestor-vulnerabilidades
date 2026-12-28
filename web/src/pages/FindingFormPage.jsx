@@ -87,7 +87,7 @@ function FindingForm({ finding }) {
             <Field label="CWE (opcional)">{(p) => <input {...p} name="cwe" placeholder="CWE-89" defaultValue={finding?.cwe ?? ''} />}</Field>
             <Field label="CVE (opcional)">{(p) => <input {...p} name="cve" placeholder="CVE-2024-12345" defaultValue={finding?.cve ?? ''} />}</Field>
           </div>
-          <CvssPicker vector={vector} onChange={setVector} />
+          <CvssPicker vector={vector} current={finding?.cvssScore} onChange={setVector} />
           <Field label="Descripción" hint="Pasos para reproducirlo, evidencia e impacto.">{(p) => <textarea {...p} name="description" rows={7} defaultValue={finding?.description} maxLength={10000} required />}</Field>
           <Field label="Cómo corregirlo (opcional)">{(p) => <textarea {...p} name="remediation" rows={4} defaultValue={finding?.remediation} maxLength={10000} />}</Field>
           <ErrorNotice error={save.error} />

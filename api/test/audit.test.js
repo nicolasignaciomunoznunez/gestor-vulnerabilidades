@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, it } from 'vitest';
+import { createAudit } from '../src/lib/audit.js';
 import { startApp } from './helpers.js';
 
 let t;
@@ -36,8 +37,44 @@ it.each([
 
 it('detecta un recorte que también ajusta la cabecera', async () => {
   await t.root.query('DELETE FROM audit_log WHERE id = 3');
+  await t.root.query('DROP TRIGGER audit_head_advance');
   await t.root.query('UPDATE audit_head SET last_id = 2, last_hash = (SELECT hash FROM audit_log WHERE id = 2)');
   expect(await verify()).toMatchObject({ valid: false, reason: 'head' });
+});
+
+it('detecta un registro falso agregado con la cuenta de la aplicación', async () => {
+  await t.db.run(
+    `INSERT INTO audit_log (id, created_at, actor_id, action, entity, details, hash)
+     VALUES (4, NOW(3), ?, 'user.created', 'user', '{}', REPEAT('x', 32))`,
+    [admin.user.id],
+  );
+  expect(await verify()).toMatchObject({ valid: false, brokenAt: 4, reason: 'extra' });
+});
+
+it('la cuenta de la aplicación no puede retroceder la cabecera', async () => {
+  await expect(t.db.run('UPDATE audit_head SET last_id = last_id - 1')).rejects.toMatchObject({ sqlState: '45000' });
+  await t.addAsset(admin);
+  expect(await verify()).toMatchObject({ valid: true });
+});
+
+it('una marca externa delata que se borró el final y se repuso la cabecera', async () => {
+  const audit = createAudit(t.config.auditKey);
+  const [[old]] = await t.root.query('SELECT * FROM audit_head');
+  await t.addAsset(admin);
+  const mark = await audit.checkpoint(t.db);
+  expect(await audit.verify(t.db, { checkpoints: [mark] })).toMatchObject({ valid: true });
+
+  await t.root.query('DELETE FROM audit_log WHERE id = 4');
+  await t.root.query('DROP TRIGGER audit_head_advance');
+  await t.root.query('UPDATE audit_head SET last_id = ?, last_hash = ?, mac = ?', [old.last_id, old.last_hash, old.mac]);
+  // Sin la marca, la base sola es coherente: es el límite que declara el README.
+  expect(await verify()).toMatchObject({ valid: true });
+  expect(await audit.verify(t.db, { checkpoints: [mark] })).toMatchObject({ valid: false, reason: 'rollback' });
+
+  // Tampoco sirve seguir escribiendo hasta alcanzar el mismo número.
+  await t.addAsset(admin);
+  expect(await audit.verify(t.db, { checkpoints: [mark] })).toMatchObject({ valid: false, reason: 'rollback', brokenAt: 4 });
+  expect(await audit.verify(t.db, { checkpoints: [{ ...mark, id: 2 }] })).toMatchObject({ valid: false, reason: 'checkpoint' });
 });
 
 it('la cuenta de la aplicación no puede alterar la auditoría ni el esquema', async () => {

@@ -18,7 +18,18 @@ export function createDb(options) {
 
   return { ...wrap(pool), transaction, close: () => pool.end() };
 
-  async function transaction(work) {
+  /** Con `retries` se repite ante un interbloqueo; solo para trabajos sin efectos fuera de la base. */
+  async function transaction(work, { retries = 0 } = {}) {
+    for (let left = retries; ; left -= 1) {
+      try {
+        return await attempt(work);
+      } catch (error) {
+        if (error.code !== 'ER_LOCK_DEADLOCK' || left <= 0) throw error;
+      }
+    }
+  }
+
+  async function attempt(work) {
     const connection = await pool.getConnection();
     try {
       await connection.beginTransaction();

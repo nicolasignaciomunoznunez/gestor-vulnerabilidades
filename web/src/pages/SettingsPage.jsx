@@ -63,7 +63,7 @@ function Users() {
                 {items.map((u) => (
                   <tr key={u.id}>
                     <td className="cell-title">{u.name}<small>{u.email}</small></td><td>{ROLE[u.role]}</td>
-                    <td>{!u.active ? 'Desactivada' : u.locked ? 'Bloqueada por intentos fallidos' : u.mustChangePassword ? 'Con contraseña temporal' : 'Activa'}</td>
+                    <td>{!u.active ? 'Desactivada' : u.limited ? 'Limitada por muchos intentos fallidos' : u.mustChangePassword ? 'Con contraseña temporal' : 'Activa'}</td>
                     <td className="num"><button type="button" className="quiet" aria-label={`Editar ${u.name}`} onClick={() => setEditing(u)}>Editar</button></td>
                   </tr>
                 ))}

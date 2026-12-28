@@ -21,7 +21,8 @@
     "lint": "eslint .",
     "test": "vitest run",
     "user:admin": "npm run user:admin -w api --",
-    "test:e2e": "vitest run --config vitest.e2e.config.js"
+    "test:e2e": "vitest run --config vitest.e2e.config.js",
+    "audit:check": "npm run audit:check -w api --"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

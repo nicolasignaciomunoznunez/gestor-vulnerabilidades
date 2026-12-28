@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { OVERDUE, visibility } from './findings.js';
+import { ACTIVE, OVERDUE, visibility } from './findings.js';
 
 const WEEKS = 12;
 
@@ -13,7 +13,7 @@ export function metricsRouter({ db }) {
       db.one(
         `SELECT COUNT(*) AS total,
                 COALESCE(SUM(f.status IN ('open', 'in_progress')), 0) AS pending,
-                COALESCE(SUM(f.status = 'fixed'), 0) AS toVerify,
+                COALESCE(SUM(f.status IN ('fixed', 'dismissal_review')), 0) AS toVerify,
                 COALESCE(SUM(${OVERDUE}), 0) AS overdue,
                 COALESCE(SUM(f.status = 'risk_accepted'), 0) AS riskAccepted
            FROM findings f WHERE ${scope.sql}`,
@@ -22,7 +22,7 @@ export function metricsRouter({ db }) {
       db.all(
         `SELECT f.severity, COUNT(*) AS count, SUM(${OVERDUE}) AS overdue
            FROM findings f
-          WHERE ${scope.sql} AND f.status IN ('open', 'in_progress', 'fixed') GROUP BY f.severity`,
+          WHERE ${scope.sql} AND ${ACTIVE} GROUP BY f.severity`,
         scope.params,
       ),
       db.one(
@@ -36,7 +36,7 @@ export function metricsRouter({ db }) {
       db.all(
         `SELECT a.id, a.name, a.environment, COUNT(*) AS count
            FROM findings f JOIN assets a ON a.id = f.asset_id
-          WHERE ${scope.sql} AND f.status IN ('open', 'in_progress', 'fixed')
+          WHERE ${scope.sql} AND ${ACTIVE}
           GROUP BY a.id ORDER BY count DESC, a.name LIMIT 5`,
         scope.params,
       ),
