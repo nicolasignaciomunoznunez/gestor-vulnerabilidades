@@ -54,7 +54,8 @@ const filters = {
   search: z.string().trim().max(100).optional(),
 };
 const SORTS = {
-  due: 'f.due_at IS NULL, f.due_at, f.id',
+  // Lo que ya no tiene un plazo corriendo va al final.
+  due: "f.status NOT IN ('open', 'in_progress'), f.due_at IS NULL, f.due_at, f.id",
   score: 'f.cvss_score DESC, f.id',
   recent: 'f.id DESC',
 };

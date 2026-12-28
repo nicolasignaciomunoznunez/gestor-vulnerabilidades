@@ -30,7 +30,7 @@ export function SessionProvider({ children, fallback }) {
   });
   const setUser = (next) => {
     // Al cambiar de persona no debe quedar nada de la anterior en memoria.
-    client.clear();
+    client.removeQueries({ predicate: ({ queryKey }) => queryKey[0] !== 'me' });
     client.setQueryData(['me'], next);
   };
   if (isPending || error) return fallback(error);

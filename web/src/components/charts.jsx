@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
 import { SEVERITY } from '../lib/labels.js';
 
@@ -23,8 +23,7 @@ export function SeverityBars({ data }) {
   );
 }
 
-const W = 640;
-const H = 220;
+const H = 200;
 const PAD = { top: 12, right: 12, bottom: 26, left: 28 };
 const SERIES = [['opened', 'Registrados'], ['closed', 'Cerrados']];
 const weekLabel = (week) =>
@@ -32,6 +31,15 @@ const weekLabel = (week) =>
 
 export function TrendChart({ data }) {
   const [active, setActive] = useState(null);
+  const plot = useRef(null);
+  const [W, setWidth] = useState(440);
+  // El dibujo usa el ancho real: escalar el SVG achicaría también los textos.
+  useLayoutEffect(() => {
+    const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width));
+    observer.observe(plot.current);
+    return () => observer.disconnect();
+  }, []);
+
   const step = Math.max(1, Math.ceil(Math.max(...data.flatMap((d) => [d.opened, d.closed])) / 4));
   const x = (i) => PAD.left + (i * (W - PAD.left - PAD.right)) / (data.length - 1);
   const y = (v) => H - PAD.bottom - (v * (H - PAD.top - PAD.bottom)) / (step * 4);
@@ -54,9 +62,9 @@ export function TrendChart({ data }) {
       <div className="legend">
         {SERIES.map(([key, label]) => <span key={key}><i className={`key-${key}`} />{label}</span>)}
       </div>
-      <div className="plot">
+      <div className="plot" ref={plot}>
         <svg
-          viewBox={`0 0 ${W} ${H}`} role="img" tabIndex={0}
+          width={W} height={H} role="img" tabIndex={0}
           aria-label="Hallazgos registrados y cerrados por semana. Los valores están en la tabla."
           onPointerMove={onPointerMove} onPointerLeave={() => setActive(null)}
           onKeyDown={onKeyDown} onBlur={() => setActive(null)}

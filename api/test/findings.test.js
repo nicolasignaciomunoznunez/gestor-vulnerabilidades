@@ -168,6 +168,15 @@ describe('listado y exportación', () => {
     expect(await list('page=2&pageSize=1&sort=score')).toEqual([mild.id]);
   });
 
+  it('al ordenar por plazo deja lo cerrado al final', async () => {
+    const asset = await t.addAsset(analyst);
+    const done = await t.addFinding(analyst, { assetId: asset.id });
+    const pending = await t.addFinding(analyst, { assetId: asset.id, cvssVector: MEDIUM });
+    await move(analyst, done.id, 'false_positive');
+    const { items } = (await analyst.get(`/api/findings?assetId=${asset.id}`).expect(200)).body;
+    expect(items.map((i) => i.id)).toEqual([pending.id, done.id]);
+  });
+
   it.each(['sort=id;DROP TABLE users', 'pageSize=1000', 'otro=1', 'search=a&search=b'])(
     'rechaza el parámetro %s', (qs) => analyst.get(`/api/findings?${qs}`).expect(400));
 

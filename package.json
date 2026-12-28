@@ -4,7 +4,6 @@
   "private": true,
   "type": "module",
   "description": "Gestor de vulnerabilidades: hallazgos con CVSS, plazos de corrección, roles y auditoría verificable",
-  "license": "MIT",
   "workspaces": [
     "packages/*",
     "api",
